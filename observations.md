@@ -19,6 +19,13 @@
   - [2-5. 요구 4가지 외에 걸어 둔 제약](#2-5-요구-4가지-외에-걸어-둔-제약)
   - [2-6. 거부된 뒤 데이터가 그대로인지](#2-6-거부된-뒤-데이터가-그대로인지)
   - [2-7. 오류 메시지 형식은 입력 경로마다 다르다](#2-7-오류-메시지-형식은-입력-경로마다-다르다)
+- [3. 데이터베이스 선택 근거](#3-데이터베이스-선택-근거)
+  - [3-1. SQLite 를 고른 이유](#3-1-sqlite-를-고른-이유)
+  - [3-2. 알고도 받아들인 단점](#3-2-알고도-받아들인-단점)
+  - [3-3. 전용 문법을 쓴 곳](#3-3-전용-문법을-쓴-곳)
+- [4. 쿼리를 쓰면서 확인한 것](#4-쿼리를-쓰면서-확인한-것)
+  - [4-1. INNER JOIN 과 LEFT JOIN 의 행 수 차이](#4-1-inner-join-과-left-join-의-행-수-차이)
+  - [4-2. 외래 키를 끈 채로 부모 행을 지우면](#4-2-외래-키를-끈-채로-부모-행을-지우면)
 
 ---
 
@@ -356,3 +363,179 @@ $ echo $?
 > 이 문서의 실행 기록을 `sqlite>` 프롬프트가 아니라 셸 한 줄 호출(`$ sqlite3 ...`) 로 통일한 이유도 같다.
 > 내 맥에 깔린 sqlite3 는 대화형 프롬프트가 `SQLite-3.54 cafe.db->` 이고 색상 제어문자까지 섞여서,
 > 세션을 그대로 옮기면 로그가 읽히지 않는다. 한 줄 호출은 **그대로 복사해 다시 실행할 수 있다**는 장점도 있다.
+
+---
+
+## 3. 데이터베이스 선택 근거
+
+미션이 고르라고 한 넷(SQLite, MySQL, PostgreSQL, H2) 중 **SQLite** 를 썼다. 버전은 `3.54.0` 이다.
+
+### 3-1. SQLite 를 고른 이유
+
+1. **설치가 필요 없었다.** 내 맥에 이미 들어 있었다.
+   ```
+   $ sqlite3 --version
+   3.54.0 2026-04-09 12:25:13 8fa8248e303219400c646a885e36dfc52eae33d83f4412e3f369b2be5373aapl (64-bit)
+   ```
+   MySQL 과 PostgreSQL 은 `which mysql psql` 이 아무것도 못 찾아서 Homebrew 로 새로 깔아야 했다.
+   이번 미션에서 확인하려는 것은 **테이블을 어떻게 나누고 제약을 어디에 거는가**이지
+   서버 운영이 아니라서, 서버를 띄우고 계정을 만드는 단계가 필요 없는 쪽을 골랐다.
+
+2. **데이터베이스가 파일 하나라서 실험을 반복하기 쉬웠다.**
+   2절의 거부 실험을 하다 데이터를 망가뜨려도 `rm cafe.db` 하고 `schema.sql` 과
+   `sample_data.sql` 을 다시 실행하면 처음 상태로 돌아온다.
+   2-0 에서 "외래 키를 끈 채로 넣으면 어떻게 되는지"를 실험할 때도 `cp cafe.db cafe_fkoff.db` 로
+   사본을 떠서 거기서 망가뜨리고 지웠다. 서버형 데이터베이스였다면 이 실험을 하기 번거로웠을 것이다.
+
+3. **미션 설명이 SQLite 기준으로 쓰여 있다.** `PRAGMA foreign_keys` 가 연결마다 꺼진 채
+   시작한다는 것, 기본 키 중복도 `UNIQUE constraint failed` 로 나온다는 것이 미션 본문에 적혀 있다.
+   내 출력이 그 설명과 맞는지 바로 대조할 수 있었다.
+
+4. 이 카페는 **점주 한 명과 아르바이트 두 명**이 쓴다. 동시에 수십 명이 접속하거나
+   사용자별 권한을 나눌 일이 없다. SQLite 가 약한 지점(동시 쓰기, 접속 권한)이
+   이 업무에서는 문제가 되지 않는다.
+
+### 3-2. 알고도 받아들인 단점
+
+고른 이유만 적으면 공평하지 않아서, 쓰면서 걸린 점도 적는다.
+
+- **타입이 느슨하다.** SQLite 는 `INTEGER` 컬럼에 문자열을 넣어도 대개 받아 준다.
+  그래서 타입 선언만으로는 "말이 되는 값"을 보장하지 못한다.
+  `price INTEGER NOT NULL CHECK (price >= 0)` 처럼 **`CHECK` 를 같이 건 이유가 이것**이다.
+  MySQL 이나 PostgreSQL 이었으면 타입만으로 걸러졌을 입력도 여기서는 직접 막아야 한다.
+- **`ALTER TABLE` 로 기존 컬럼에 제약을 붙일 수 없다.** 그래서 제약은 전부
+  `CREATE TABLE` 안에서 선언했다. 설계를 바꾸려면 테이블을 다시 만들어야 하므로,
+  `schema.sql` 맨 앞에 `DROP TABLE IF EXISTS` 를 넣어 몇 번이고 다시 실행할 수 있게 했다.
+- **외래 키가 기본으로 꺼져 있다.** 2-0 에서 확인한 대로, 깜빡하면 잘못된 참조가 그냥 들어간다.
+  이건 다른 셋에는 없는 함정이다.
+- 동시에 여러 명이 쓰기를 하면 파일 잠금 때문에 한쪽이 기다린다. 지금 규모에서는 문제가 아니지만,
+  이 카페가 지점을 늘려 포스기가 여러 대가 되면 그때는 서버형으로 옮겨야 한다.
+
+### 3-3. 전용 문법을 쓴 곳
+
+**SQLite 전용 문법은 `PRAGMA foreign_keys = ON;` 한 가지만 썼다.** 쓴 자리는 세 곳이다.
+
+| 파일 | 줄 | 왜 필요한가 |
+|---|---|---|
+| `schema.sql` | 22 | 테이블을 만들 때 켜 둔다 |
+| `sample_data.sql` | 9 | 샘플 데이터를 넣는 동안 잘못된 참조를 그 자리에서 거르려고 |
+| `queries.sql` | 60 | Q10 의 `ON DELETE CASCADE` 가 이 설정에 걸려 있다 |
+
+세 파일 모두 해당 줄 바로 위에 **"SQLite 전용"이라는 주석**을 달아 두었다.
+MySQL, PostgreSQL, H2 는 외래 키를 기본으로 강제하므로 이 줄이 필요 없다.
+
+나머지는 네 데이터베이스에 다 있는 문법만 썼다. 쓰다가 **일부러 피한 것**은 이렇다.
+
+| 안 쓴 것 | 대신 쓴 것 | 이유 |
+|---|---|---|
+| `strftime('%Y-%m-%d', ...)` | `substr(ordered_at, 1, 10)` (queries.sql Q7) | `strftime` 은 PostgreSQL 에 없다 |
+| `IFNULL(x, 0)` | `COALESCE(x, 0)` (queries.sql Q5) | `IFNULL` 은 PostgreSQL 에 없다. `COALESCE` 는 넷 다 있다 |
+| `AUTOINCREMENT` | 샘플 데이터에서 기본 키 값을 직접 적음 | 자동 증가 구문이 데이터베이스마다 다르다 (`AUTO_INCREMENT`, `SERIAL` ...) |
+| `a || b` 문자열 연결 | 안 씀 | MySQL 은 기본 설정에서 `||` 를 OR 로 읽는다 |
+
+`LIMIT` 은 미션에 적힌 대로 공통 문법으로 보고 썼다 (queries.sql Q1, Q2).
+
+주석을 뺀 실행문만 추려서 확인한 결과다.
+
+```
+=== schema.sql — 주석을 뺀 실행문 39줄 ===
+   PRAGMA         1건  줄 [22]
+=== sample_data.sql — 주석을 뺀 실행문 79줄 ===
+   PRAGMA         1건  줄 [9]
+=== queries.sql — 주석을 뺀 실행문 65줄 ===
+   PRAGMA         1건  줄 [60]
+   LIMIT          2건  줄 [74, 98]
+   COALESCE       1건  줄 [189]
+   substr(        2건  줄 [261, 267]
+```
+
+`queries.sql` 안에 `strftime` 과 `IFNULL` 이라는 낱말이 한 번씩 나오지만 둘 다 **주석**이다.
+"이건 안 쓰고 저걸 썼다"고 적어 둔 문장이라서, 주석을 빼고 세면 위처럼 0건이 된다.
+
+> 이 문서 1절과 2절에 나오는 `.tables` 같은 점으로 시작하는 명령은 SQL 이 아니라
+> `sqlite3` 클라이언트의 명령이다. `-header -column` 옵션도 마찬가지로 출력 형식을 정하는
+> 클라이언트 옵션이지 SQL 문법이 아니다. 제출한 `.sql` 파일 세 개에는 점 명령이 하나도 없다.
+
+---
+
+## 4. 쿼리를 쓰면서 확인한 것
+
+[queries.sql](queries.sql) 에서 주석으로만 언급한 두 가지를 여기에 실행 원문으로 남긴다.
+
+### 4-1. INNER JOIN 과 LEFT JOIN 의 행 수 차이
+
+Q4 와 Q5 는 **같은 세 테이블**(`customer` + `cafe_order` + `order_item`)을 같은 조건으로 연결한다.
+조인 종류만 다르다. 결과 행 수를 직접 셌다.
+
+```
+$ sqlite3 -header -column cafe.db "SELECT COUNT(*) AS row_count FROM (SELECT c.customer_id FROM customer AS c INNER JOIN cafe_order AS o ON o.customer_id = c.customer_id INNER JOIN order_item AS i ON i.order_id = o.order_id GROUP BY c.customer_id);"
+row_count
+---------
+       10
+$ sqlite3 -header -column cafe.db "SELECT COUNT(*) AS row_count FROM (SELECT c.customer_id FROM customer AS c LEFT JOIN cafe_order AS o ON o.customer_id = c.customer_id LEFT JOIN order_item AS i ON i.order_id = o.order_id GROUP BY c.customer_id);"
+row_count
+---------
+       12
+```
+
+| 쿼리 | 조인 | 결과 행 수 | 빠지는 행 |
+|---|---|---|---|
+| Q4 | `INNER JOIN` | 10 | 주문 이력이 없는 회원 2명 |
+| Q5 | `LEFT JOIN` | 12 | 없음 (회원 12명 전원) |
+
+차이 2행은 진겨레(11번)와 표하람(12번)이다. 가입만 하고 아직 주문한 적이 없다.
+`INNER JOIN` 은 **양쪽에 짝이 있는 행만** 남기고, `LEFT JOIN` 은 **왼쪽 테이블 행을 전부** 남긴다.
+
+여기서 중요한 건 어느 쪽이 맞느냐가 아니라 **질문이 다르다**는 점이다.
+"얼마를 벌었나"를 물으면 Q4 가 맞고(안 온 사람은 매출에 영향이 없다),
+"어떤 회원에게 첫 주문 쿠폰을 보낼까"를 물으면 Q5 라야 한다.
+Q4 만 보고 있으면 **보내야 할 두 명이 화면에 아예 안 나타난다.**
+`total_spent` 가 0 으로 찍히는 두 행이 LEFT JOIN 을 쓴 이유 그 자체다.
+
+`COALESCE` 를 안 썼다면 그 두 행의 금액은 `0` 이 아니라 빈칸(`NULL`)으로 나온다.
+`SUM` 은 더할 행이 하나도 없으면 0 이 아니라 `NULL` 을 돌려주기 때문이다.
+
+### 4-2. 외래 키를 끈 채로 부모 행을 지우면
+
+Q10 은 주문서 한 장을 지우면 그 주문의 품목 줄도 같이 지워지게 설계했다
+(`order_item.order_id` 에 건 `ON DELETE CASCADE`).
+이게 외래 키 설정에 **걸려 있다**는 걸 확인하려고, 사본에서 외래 키를 끈 채 같은 삭제를 해 봤다.
+
+```
+$ cp cafe.db cafe_nocascade.db
+$ sqlite3 cafe_nocascade.db "DELETE FROM cafe_order WHERE order_id = 12;"
+$ sqlite3 -header -column cafe_nocascade.db "SELECT order_item_id, order_id, menu_id FROM order_item WHERE order_id = 12;"
+order_item_id  order_id  menu_id
+-------------  --------  -------
+           20        12        6
+$ sqlite3 -header -column cafe_nocascade.db "PRAGMA foreign_key_check;"
+  table     rowid    parent    fkid
+----------  -----  ----------  ----
+order_item     20  cafe_order     1
+$ rm cafe_nocascade.db
+```
+
+주문서는 사라졌는데 **품목 20번이 남았다.** 이제 이 행은 없는 주문서 12번을 가리킨다.
+이 상태로 Q6(분류별 매출)을 돌리면 취소한 주문의 고구마라떼 5,800원이 매출에 그대로 잡힌다.
+주문 목록 어디에도 없는 금액이라, 합계가 안 맞는데 원인을 찾기 어려운 종류의 오류다.
+
+외래 키를 켜고 같은 삭제를 하면 품목이 함께 지워진다.
+
+```
+$ sqlite3 -header -column cafe.db "PRAGMA foreign_keys = ON; DELETE FROM cafe_order WHERE order_id = 12; SELECT changes() AS deleted_rows;"
+deleted_rows
+------------
+           1
+$ sqlite3 -header -column cafe.db "SELECT COUNT(*) AS left_items FROM order_item WHERE order_id = 12;"
+left_items
+----------
+         0
+$ sqlite3 cafe.db "PRAGMA foreign_key_check;"
+```
+
+마지막 `foreign_key_check` 는 **출력이 없다.** 깨진 참조가 하나도 없다는 뜻이다.
+
+`changes()` 가 `1` 인 점도 짚어 둘 만하다. 실제로 사라진 행은 2개(주문서 1 + 품목 1)인데
+`changes()` 는 `DELETE` 문이 직접 건드린 행만 센다. 지워진 전체 행 수를 알고 싶으면
+`changes()` 가 아니라 테이블별 `COUNT(*)` 를 전후로 비교해야 한다
+(`order_item` 25행 → 24행).
