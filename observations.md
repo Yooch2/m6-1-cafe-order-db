@@ -435,22 +435,30 @@ MySQL, PostgreSQL, H2 는 외래 키를 기본으로 강제하므로 이 줄이 
 
 `LIMIT` 은 미션에 적힌 대로 공통 문법으로 보고 썼다 (queries.sql Q1, Q2).
 
-주석을 뺀 실행문만 추려서 확인한 결과다.
+주장만 하지 않고 실제로 세어 봤다. `sed` 로 줄 주석(`--` 뒤)을 지운 다음,
+남은 실행문에서 데이터베이스마다 다를 만한 낱말을 전부 찾았다.
 
 ```
-=== schema.sql — 주석을 뺀 실행문 39줄 ===
-   PRAGMA         1건  줄 [22]
-=== sample_data.sql — 주석을 뺀 실행문 79줄 ===
-   PRAGMA         1건  줄 [9]
-=== queries.sql — 주석을 뺀 실행문 65줄 ===
-   PRAGMA         1건  줄 [60]
-   LIMIT          2건  줄 [74, 98]
-   COALESCE       1건  줄 [189]
-   substr(        2건  줄 [261, 267]
+$ for f in schema.sql sample_data.sql queries.sql; do echo "--- $f ---"; sed 's/--.*//' $f | grep -n -E 'PRAGMA|strftime|IFNULL|AUTOINCREMENT|GLOB|rowid|\|\||COALESCE|substr\(|LIMIT'; done
+--- schema.sql ---
+22:PRAGMA foreign_keys = ON;
+--- sample_data.sql ---
+9:PRAGMA foreign_keys = ON;
+--- queries.sql ---
+60:PRAGMA foreign_keys = ON;
+74:LIMIT 5;
+98:LIMIT 5;
+189:       COALESCE(SUM(i.quantity * i.unit_price), 0) AS total_spent
+261:SELECT substr(o.ordered_at, 1, 10) AS order_date,
+267:GROUP BY substr(o.ordered_at, 1, 10)
 ```
 
-`queries.sql` 안에 `strftime` 과 `IFNULL` 이라는 낱말이 한 번씩 나오지만 둘 다 **주석**이다.
-"이건 안 쓰고 저걸 썼다"고 적어 둔 문장이라서, 주석을 빼고 세면 위처럼 0건이 된다.
+`sed` 가 줄을 없애지 않고 내용만 비우기 때문에 **줄 번호는 원본 파일 그대로**다.
+걸린 것은 `PRAGMA` 3곳과, 네 데이터베이스에 다 있는 `LIMIT` · `COALESCE` · `substr` 뿐이다.
+`strftime`, `IFNULL`, `AUTOINCREMENT`, `GLOB`, `rowid`, `||` 는 한 건도 안 나왔다.
+
+`queries.sql` 본문에는 `strftime` 과 `IFNULL` 이라는 낱말이 한 번씩 적혀 있지만 둘 다 **주석**이다.
+"이건 안 쓰고 저걸 썼다"고 적어 둔 문장이라, 주석을 지우고 찾으면 위처럼 안 걸린다.
 
 > 이 문서 1절과 2절에 나오는 `.tables` 같은 점으로 시작하는 명령은 SQL 이 아니라
 > `sqlite3` 클라이언트의 명령이다. `-header -column` 옵션도 마찬가지로 출력 형식을 정하는

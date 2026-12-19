@@ -93,7 +93,15 @@ order_id     ordered_at     channel
 **정말 차이가 없는 건지 아니면 데이터가 적어서인지**를 확인하고 싶어서
 같은 스키마·같은 쿼리에 데이터만 늘린 별도 파일(`big.db`)을 만들어 쟀다.
 
+측정용 파일을 만드는 명령은 이렇다. **`cafe.db` 를 복사하지 않고 빈 파일에서 새로 만든다.**
+바로 위에서 `cafe.db` 에 인덱스를 걸어 둔 상태라, 복사하면 인덱스가 딸려와서
+"인덱스 없을 때"를 잴 수 없다. (처음에 복사로 했다가 `index ... already exists` 를 보고 알았다)
+
 ```
+$ rm -f big.db
+$ sqlite3 big.db < schema.sql
+$ sqlite3 big.db < sample_data.sql
+$ sqlite3 big.db "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < 200000) INSERT INTO cafe_order (order_id, customer_id, ordered_at, channel) SELECT 1000+i, 1+(i%10), substr(datetime('2020-01-01', '+' || (i*20) || ' minutes'), 1, 16), 'APP' FROM n;"
 $ sqlite3 -header -column big.db "SELECT COUNT(*) AS total_rows, MIN(ordered_at) AS first_at, MAX(ordered_at) AS last_at FROM cafe_order;"
 total_rows      first_at          last_at
 ----------  ----------------  ----------------
@@ -104,23 +112,45 @@ rows_in_range
         17487
 ```
 
+`customer_id` 를 `1+(i%10)` 으로 만든 것은 샘플에 있는 고객 1~10번만 쓰려는 것이다.
+없는 고객을 참조하면 외래 키에 걸린다. 이 `datetime` 과 `||` 는 SQLite 문법이지만
+**측정용 데이터를 만드는 명령이고 제출하는 `.sql` 세 개에는 들어 있지 않다.**
+
 같은 쿼리를 500번(인덱스 없을 때) 또는 5000번(있을 때) 반복해 실행하고 전체 시간을 쟀다.
 한 번만 재면 0.01초 단위 아래로 내려가 `0.00` 으로 뭉개져서, 반복해서 1회당 시간을 구했다.
 
 ```
-=== 인덱스 없음 (500회) ===
+$ Q2="SELECT order_id, ordered_at, channel FROM cafe_order WHERE ordered_at >= '2026-12-10' ORDER BY ordered_at DESC LIMIT 5;"
+$ { repeat 500 echo "$Q2" } > rep500.sql
+$ { repeat 5000 echo "$Q2" } > rep5000.sql
+$ wc -l rep500.sql rep5000.sql
+     500 rep500.sql
+    5000 rep5000.sql
+    5500 total
+$ cp big.db big_noidx.db
+$ sqlite3 big.db "CREATE INDEX idx_cafe_order_ordered_at ON cafe_order(ordered_at);"
+$ for r in 1 2 3; do /usr/bin/time -p sqlite3 big_noidx.db < rep500.sql > /dev/null; done 2>&1 | grep real
+real 2.37
 real 2.36
 real 2.38
-real 2.39
-=== 인덱스 있음 (5000회) ===
+$ for r in 1 2 3; do /usr/bin/time -p sqlite3 big.db < rep5000.sql > /dev/null; done 2>&1 | grep real
 real 0.04
 real 0.04
 real 0.04
-=== 기준선: 같은 횟수를 SELECT 1 로 (파싱·호출 비용) ===
+$ { repeat 5000 echo "SELECT 1;" } > base5000.sql
+$ for r in 1 2 3; do /usr/bin/time -p sqlite3 big.db < base5000.sql > /dev/null; done 2>&1 | grep real
 real 0.00
 real 0.00
 real 0.00
 ```
+
+마지막 것은 기준선이다. `SELECT 1;` 5000번이 `0.00` 이니까, 쿼리를 읽고 넘기는 비용 자체는
+측정 한계 아래다. 위 숫자는 조회에 쓴 시간으로 봐도 된다.
+
+> 반복 파일을 만들 때 중괄호가 필요하다. `repeat 500 echo "$Q2" > rep500.sql` 처럼 쓰면
+> **매 반복마다 파일을 새로 덮어써서 1줄짜리 파일이 된다.** 처음에 이렇게 했다가
+> "인덱스 없는 쪽이 0.01초"라는 이상한 값이 나왔고, `wc -l` 로 세어 보고 알았다.
+> 측정값이 예상과 다르면 측정 장치부터 의심하는 게 맞았다.
 
 | | 반복 | 전체 시간 | 1회당 |
 |---|---|---|---|
@@ -137,10 +167,10 @@ real 0.00
 공짜가 아니라서 비용도 쟀다.
 
 ```
-=== 20만 행 삽입 시간: 인덱스 없음 vs 있음 (각 3회) ===
-big_noidx.db  real 0.13 real 0.14 real 0.14
-big.db        real 0.20 real 0.19 real 0.19
-
+$ INS="WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < 200000) INSERT INTO cafe_order (order_id, customer_id, ordered_at, channel) SELECT 900000+i, 1+(i%10), substr(datetime('2019-01-01', '+' || (i*20) || ' minutes'), 1, 16), 'APP' FROM n;"
+$ for db in big_noidx.db big.db; do printf '%-14s' "$db"; for r in 1 2 3; do cp $db t.db; /usr/bin/time -p sqlite3 t.db "$INS" 2>&1 | grep real | tr '\n' ' '; rm -f t.db; done; echo; done
+big_noidx.db  real 0.12 real 0.12 real 0.11
+big.db        real 0.19 real 0.19 real 0.19
 $ sqlite3 -header -column big.db "SELECT name, SUM(pgsize) AS bytes FROM dbstat WHERE name IN ('cafe_order','idx_cafe_order_ordered_at') GROUP BY name;"
           name              bytes
 -------------------------  -------
@@ -148,7 +178,10 @@ cafe_order                 6258688
 idx_cafe_order_ordered_at  5009408
 ```
 
-- 쓰기: 20만 행 넣는 데 0.14초 → 0.19초. 약 **1.4배** 느려진다. 행을 넣을 때마다 인덱스도 같이 고쳐야 해서다.
+매번 `cp` 로 사본을 떠서 재는 이유는, 한 파일에 계속 넣으면 두 번째부터는
+행이 이미 더 많은 상태라 조건이 달라지기 때문이다.
+
+- 쓰기: 20만 행 넣는 데 0.12초 → 0.19초. 약 **1.6배** 느려진다. 행을 넣을 때마다 인덱스도 같이 고쳐야 해서다.
 - 용량: 인덱스가 **5.0 MB**. 테이블 본체(6.3 MB)의 80%나 된다.
 
 **판단: 지금 이 카페에는 둘 값이 없다.** 주문이 하루 몇 건이라 1년 모아도 수천 행이고,
