@@ -10,6 +10,15 @@
   - [1-2. 중복된 정보 중 일부만 수정한 결과](#1-2-중복된-정보-중-일부만-수정한-결과)
   - [1-3. 테이블 분리 후 동일한 정보를 수정한 결과](#1-3-테이블-분리-후-동일한-정보를-수정한-결과)
   - [1-4. 무엇이 달라졌나](#1-4-무엇이-달라졌나)
+- [2. 제약 위반 거부 확인](#2-제약-위반-거부-확인)
+  - [2-0. 외래 키 제약이 켜져 있는지부터 확인](#2-0-외래-키-제약이-켜져-있는지부터-확인)
+  - [2-1. 기본 키 중복](#2-1-기본-키-중복)
+  - [2-2. 존재하지 않는 외래 키 참조](#2-2-존재하지-않는-외래-키-참조)
+  - [2-3. NOT NULL 위반](#2-3-not-null-위반)
+  - [2-4. UNIQUE 위반](#2-4-unique-위반)
+  - [2-5. 요구 4가지 외에 걸어 둔 제약](#2-5-요구-4가지-외에-걸어-둔-제약)
+  - [2-6. 거부된 뒤 데이터가 그대로인지](#2-6-거부된-뒤-데이터가-그대로인지)
+  - [2-7. 오류 메시지 형식은 입력 경로마다 다르다](#2-7-오류-메시지-형식은-입력-경로마다-다르다)
 
 ---
 
@@ -162,3 +171,188 @@ $ sqlite3 -header -column dup_demo.db "SELECT c.name, COUNT(DISTINCT c.phone) AS
 > 이 절의 `dup_demo.db` 는 중복 문제를 보여주기 위한 실습용이라 저장소에 포함하지 않았다.
 > 위 명령을 순서대로 실행하면 같은 결과를 다시 만들 수 있다.
 > 실제 설계는 [schema.sql](schema.sql) 에 있고, 거기서는 테이블을 5개로 나눴다.
+
+---
+
+## 2. 제약 위반 거부 확인
+
+[schema.sql](schema.sql) 로 만든 테이블에 **일부러 잘못된 값을 넣어** 데이터베이스가 거부하는지 봤다.
+아래 명령은 모두 샘플 데이터까지 들어간 `cafe.db` 에 실행했다.
+
+### 요약표
+
+| 제약조건 | 시도한 입력 | 오류 메시지 원문 | 방지한 문제 |
+|---|---|---|---|
+| 기본 키 | `customer` 에 이미 있는 `customer_id = 1` 로 새 고객 삽입 | `Error in 2nd command line argument: UNIQUE constraint failed: customer.customer_id` | 한 번호에 두 사람이 매달리는 것. 1번이 둘이면 주문의 `customer_id = 1` 이 누구의 주문인지 정할 수 없다 |
+| 외래 키 | 없는 고객 `customer_id = 999` 로 주문 삽입 | `Error in 2nd command line argument: FOREIGN KEY constraint failed` | 주인 없는 주문이 생기는 것. 고객별 매출을 집계하면 어디에도 안 잡히는 금액이 된다 |
+| NOT NULL | `customer.name` 을 빼고 삽입 / 같은 칸에 `NULL` 을 넣고 삽입 | `Error in 2nd command line argument: NOT NULL constraint failed: customer.name` | 이름 없는 고객이 등록되는 것. 적립 전화는 와도 누구인지 부를 수 없다 |
+| UNIQUE | 이미 쓰는 번호 `010-2000-0001` 로 새 고객 삽입 | `Error in 2nd command line argument: UNIQUE constraint failed: customer.phone` | 같은 번호가 두 회원에 붙는 것. 적립 조회 기준이 번호라서 남의 적립이 섞인다 |
+
+> **기본 키 중복과 UNIQUE 위반은 메시지가 똑같이 `UNIQUE constraint failed` 로 나온다.**
+> SQLite 는 기본 키도 내부적으로 유일 제약으로 처리하기 때문이다.
+> 둘을 구분하는 단서는 뒤에 붙은 컬럼 이름이다 — `customer.customer_id`(기본 키) 와
+> `customer.phone`(UNIQUE 로 선언한 일반 컬럼).
+
+### 2-0. 외래 키 제약이 켜져 있는지부터 확인
+
+SQLite 는 **연결마다 외래 키 제약이 꺼진 채 시작**한다. 먼저 그걸 확인했다.
+
+```
+$ sqlite3 cafe.db 'PRAGMA foreign_keys;'
+0
+$ sqlite3 cafe.db 'PRAGMA foreign_keys = ON; PRAGMA foreign_keys;'
+1
+```
+
+`0` 이 꺼짐, `1` 이 켜짐이다. 그래서 이 아래 거부 실험은 전부 `PRAGMA foreign_keys = ON;` 을
+**같은 호출 안에서** 먼저 실행한다. `sqlite3` 를 따로 호출하면 그 호출 안에서만 켜지기 때문이다.
+
+꺼진 채로 두면 어떻게 되는지도 사본을 떠서 확인했다. 잘못된 참조가 **그대로 들어간다.**
+
+```
+$ cp cafe.db cafe_fkoff.db
+$ sqlite3 cafe_fkoff.db "INSERT INTO cafe_order (order_id, customer_id, ordered_at, channel) VALUES (99, 999, '2026-12-20 10:00', 'STORE');"
+$ echo $?
+0
+$ sqlite3 -header -column cafe_fkoff.db 'PRAGMA foreign_key_check;'
+  table     rowid   parent   fkid
+----------  -----  --------  ----
+cafe_order     99  customer     0
+$ rm cafe_fkoff.db
+```
+
+종료 코드가 `0`, 즉 성공이다. 999번 고객은 없는데 주문이 들어갔다.
+`PRAGMA foreign_key_check` 로 뒤늦게 깨진 행을 찾을 수는 있지만, 그건 이미 들어간 다음이다.
+**제약을 켜 두는 것과 나중에 검사하는 것은 다르다**는 걸 이 실험으로 확인했다.
+
+### 2-1. 기본 키 중복
+
+```
+$ sqlite3 cafe.db "PRAGMA foreign_keys = ON; INSERT INTO customer (customer_id, name, phone, joined_on, tier) VALUES (1, '표하람', '010-2000-0099', '2026-12-20', 'BASIC');"
+Error in 2nd command line argument: UNIQUE constraint failed: customer.customer_id
+$ echo $?
+1
+```
+
+1번은 이미 한가람이다. 기본 키가 막아 주지 않으면 1번 고객이 둘이 되고,
+`cafe_order.customer_id = 1` 인 주문 6건이 **누구 것인지 정할 수 없게** 된다.
+기본 키는 "이 테이블에서 한 행을 가리키는 이름표가 겹치지 않는다"를 보장한다.
+
+### 2-2. 존재하지 않는 외래 키 참조
+
+```
+$ sqlite3 cafe.db "PRAGMA foreign_keys = ON; INSERT INTO cafe_order (order_id, customer_id, ordered_at, channel) VALUES (99, 999, '2026-12-20 10:00', 'STORE');"
+Error in 2nd command line argument: FOREIGN KEY constraint failed
+$ echo $?
+1
+```
+
+999번 고객은 없다. 이게 들어가면 주인 없는 주문이 생긴다.
+고객별 매출을 `INNER JOIN` 으로 집계하면 이 주문은 어느 고객에도 안 붙어서 **조용히 빠진다.**
+합계가 안 맞는데 원인이 어디인지 보이지 않는 종류의 오류라, 입력 시점에 막는 게 중요하다.
+외래 키는 "가리키는 상대가 실제로 있다"를 보장한다.
+
+### 2-3. NOT NULL 위반
+
+미션 예시대로 두 가지를 다 해 봤다. **컬럼을 아예 빼고 넣은 경우**와 **그 칸에 `NULL` 을 넣은 경우**다.
+
+```
+$ sqlite3 cafe.db "PRAGMA foreign_keys = ON; INSERT INTO customer (customer_id, phone, joined_on, tier) VALUES (21, '010-2000-0021', '2026-12-20', 'BASIC');"
+Error in 2nd command line argument: NOT NULL constraint failed: customer.name
+$ echo $?
+1
+$ sqlite3 cafe.db "PRAGMA foreign_keys = ON; INSERT INTO customer (customer_id, name, phone, joined_on, tier) VALUES (22, NULL, '010-2000-0022', '2026-12-20', 'BASIC');"
+Error in 2nd command line argument: NOT NULL constraint failed: customer.name
+$ echo $?
+1
+```
+
+둘 다 같은 메시지로 거부됐다. **컬럼을 생략하면 기본값이 없는 한 `NULL` 이 들어가기 때문**에
+결과가 같다. `name` 에 기본값을 안 준 것은 의도한 것이다. 기본값으로 `'이름없음'` 같은 걸 넣어
+두면 거부되지 않고 쓸모없는 행이 조용히 쌓인다.
+`NOT NULL` 은 "이 칸은 비워 둘 수 없다 — 모르면 넣지 마라"를 강제한다.
+
+### 2-4. UNIQUE 위반
+
+```
+$ sqlite3 cafe.db "PRAGMA foreign_keys = ON; INSERT INTO customer (customer_id, name, phone, joined_on, tier) VALUES (23, '표하람', '010-2000-0001', '2026-12-20', 'BASIC');"
+Error in 2nd command line argument: UNIQUE constraint failed: customer.phone
+$ echo $?
+1
+```
+
+`010-2000-0001` 은 한가람이 쓰는 번호다. 고객 번호(`customer_id`)는 23번으로 다르니
+기본 키로는 안 막힌다. 막은 것은 `phone` 에 건 `UNIQUE` 다.
+이 가게는 **전화번호로 적립을 조회**하므로, 같은 번호가 두 회원에 붙으면 조회 결과가 둘로 갈라지고
+어느 쪽에 적립할지 정할 수 없다.
+반대로 `name` 에는 `UNIQUE` 를 걸지 않았다. 동명이인은 실제로 있을 수 있고,
+이름이 같다고 가입을 막으면 그게 더 잘못된 거부다.
+
+### 2-5. 요구 4가지 외에 걸어 둔 제약
+
+미션이 요구한 네 가지 말고 `CHECK` 와 복합 `UNIQUE` 도 걸어 두었다. 같이 확인했다.
+
+```
+$ sqlite3 cafe.db "PRAGMA foreign_keys = ON; INSERT INTO order_item (order_item_id, order_id, menu_id, quantity, unit_price) VALUES (99, 1, 3, 0, 5500);"
+Error in 2nd command line argument: CHECK constraint failed: quantity > 0
+$ echo $?
+1
+$ sqlite3 cafe.db "PRAGMA foreign_keys = ON; INSERT INTO order_item (order_item_id, order_id, menu_id, quantity, unit_price) VALUES (99, 1, 1, 1, 4500);"
+Error in 2nd command line argument: UNIQUE constraint failed: order_item.order_id, order_item.menu_id
+$ echo $?
+1
+```
+
+- `CHECK (quantity > 0)` — 0잔짜리 주문 줄을 막는다. 숫자 칸이 비어 있지 않다고 해서 말이 되는 값인 건 아니다.
+- `UNIQUE (order_id, menu_id)` — 1번 주문서에 아메리카노가 이미 한 줄 있는데 또 넣으려 해서 막혔다.
+  한 주문서에 같은 메뉴가 두 줄로 들어가면 "아메리카노 2잔 + 아메리카노 1잔"이 되어
+  영수증과 재고 차감이 어긋난다. 수량을 고치는 게 맞지 행을 늘리는 게 아니다.
+  **두 컬럼을 묶어 유일성을 거는 것**이라, 컬럼 하나짜리 `UNIQUE` 와 달리 메시지에 컬럼이 두 개 찍힌다.
+
+### 2-6. 거부된 뒤 데이터가 그대로인지
+
+거부가 "오류만 띄우고 일부는 들어가는" 식이면 의미가 없다. 행 수를 다시 셌다.
+
+```
+$ sqlite3 -header -column cafe.db "SELECT COUNT(*) AS customer_rows FROM customer;" "SELECT COUNT(*) AS order_rows FROM cafe_order;" "SELECT COUNT(*) AS item_rows FROM order_item;"
+customer_rows
+-------------
+           12
+order_rows
+----------
+        14
+item_rows
+---------
+       25
+```
+
+[sample_data.sql](sample_data.sql) 을 넣은 직후와 같은 12 / 14 / 25 다. 거부된 7건은 하나도 들어가지 않았다.
+
+### 2-7. 오류 메시지 형식은 입력 경로마다 다르다
+
+같은 외래 키 위반이라도 **SQL 을 어떻게 넘기느냐에 따라 메시지 앞부분이 달라진다.**
+처음에 미션 예시와 내 출력이 달라 보여서 확인한 내용이다.
+
+```
+$ cat reject_fk.sql
+PRAGMA foreign_keys = ON;
+INSERT INTO cafe_order (order_id, customer_id, ordered_at, channel) VALUES (99, 999, '2026-12-20 10:00', 'STORE');
+$ sqlite3 cafe.db < reject_fk.sql
+Error near line 2: FOREIGN KEY constraint failed
+$ echo $?
+1
+```
+
+| 넘기는 방법 | 메시지 | 종료 코드 |
+|---|---|---|
+| 명령줄 인자 (`sqlite3 db "SQL"`) | `Error in 2nd command line argument: FOREIGN KEY constraint failed` | 1 |
+| 파일/표준 입력 (`sqlite3 db < file.sql`) | `Error near line 2: FOREIGN KEY constraint failed` | 1 |
+| 미션 예시에 실린 형식 | `Error: stepping, FOREIGN KEY constraint failed (19)` | 19 |
+
+`FOREIGN KEY constraint failed` 라는 **알맹이는 셋 다 같고**, 앞에 붙는 설명과 종료 코드만 다르다.
+미션 예시의 `(19)` 와 종료 코드 19 는 SQLite 가 내부 오류 번호를 그대로 돌려주던 형식인데,
+내가 쓴 3.54.0 은 오류 종류와 상관없이 `1` 을 돌려준다. 버전 차이라서 양쪽 다 적어 두었다.
+
+> 이 문서의 실행 기록을 `sqlite>` 프롬프트가 아니라 셸 한 줄 호출(`$ sqlite3 ...`) 로 통일한 이유도 같다.
+> 내 맥에 깔린 sqlite3 는 대화형 프롬프트가 `SQLite-3.54 cafe.db->` 이고 색상 제어문자까지 섞여서,
+> 세션을 그대로 옮기면 로그가 읽히지 않는다. 한 줄 호출은 **그대로 복사해 다시 실행할 수 있다**는 장점도 있다.
