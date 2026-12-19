@@ -51,10 +51,15 @@ $ sqlite3 -header -column cafe.db < queries.sql
 처음부터 다시 하려면 `rm cafe.db` 하고 위 세 줄을 다시 실행한다.
 `schema.sql` 맨 앞에 `DROP TABLE IF EXISTS` 가 있어서 파일을 지우지 않고 다시 돌려도 된다.
 
-실행 직후 상태는 이렇다.
+빈 데이터베이스에 두 스크립트를 넣은 직후 상태는 이렇다.
+`schema.sql` 이 테이블 5개를 만들고, `sample_data.sql` 이 행을 채운다.
 
 ```
 $ sqlite3 cafe.db < schema.sql
+$ echo $?
+0
+$ sqlite3 cafe.db ".tables"
+cafe_order     category     customer     menu     order_item
 $ echo $?
 0
 $ sqlite3 cafe.db < sample_data.sql
